@@ -13,6 +13,9 @@ name = "oxypaint"
 required-features = ["desktop"]
 
 [dependencies]
+gltf = { version = "1.4", default-features = false, features = ["utils"] }
+base64 = "0.22"
+percent-encoding = "2"
 eframe = { version = "0.31", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 png = "0.17"
 serde = { version = "1", features = ["derive"] }

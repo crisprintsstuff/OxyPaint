@@ -2,16 +2,21 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use eframe::egui::{self, Color32, RichText, Ui};
 use glam::{Quat, Vec2};
-use oxypaint::{editor::Editor, recovery::Recovery};
+use oxypaint::{
+    brush::{Brush, Gesture, Mode, Projection},
+    editor::Editor,
+    recovery::Recovery,
+};
 use oxypaint::{view::*, *};
 use std::path::{Path, PathBuf};
 mod session;
+mod workspace;
+use workspace::*;
 enum Pending {
     Open(PathBuf),
     Close,
 }
 
-const MINT: Color32 = Color32::from_rgb(100, 228, 193);
 fn main() -> eframe::Result {
     if std::env::args_os()
         .nth(1)
@@ -24,18 +29,12 @@ fn main() -> eframe::Result {
         "OxyPaint",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1180., 780.])
-                .with_min_inner_size([940., 660.]),
+                .with_inner_size([1280., 820.])
+                .with_min_inner_size([980., 680.]),
             ..Default::default()
         },
         Box::new(|cc| {
-            let mut style = (*cc.egui_ctx.style()).clone();
-            style.spacing.item_spacing = egui::vec2(8., 7.);
-            style.spacing.interact_size.y = 24.;
-            style.visuals.panel_fill = Color32::from_rgb(26, 30, 37);
-            style.visuals.selection.bg_fill = Color32::from_rgb(23, 98, 93);
-            style.visuals.override_text_color = Some(Color32::from_rgb(220, 226, 232));
-            cc.egui_ctx.set_style(style);
+            theme(&cc.egui_ctx);
             let mut studio = Studio::new();
             studio.start_recovery();
             Ok(Box::new(studio))
@@ -58,15 +57,14 @@ struct Studio {
     base: Vec<Surface>,
     pixels: Vec<Surface>,
     textures: [Option<egui::TextureHandle>; 2],
-    ink: Surface,
-    radius: f32,
-    erase: bool,
+    brush: Brush,
+    gesture: Option<Gesture>,
+    projection: Option<Projection>,
     stroke: Option<Stroke>,
-    last: Option<Vec2>,
 
     path: String,
     status: String,
-    flat: bool,
+    workspace: Workspace,
     channel: usize,
 }
 impl Studio {
@@ -89,15 +87,14 @@ impl Studio {
             pixels: base.clone(),
             base,
             textures: [None, None],
-            ink: [255, 139, 65, 97, 64],
-            radius: 12.,
-            erase: false,
+            brush: Brush::default(),
+            gesture: None,
+            projection: None,
             stroke: None,
-            last: None,
 
             path: "sample.oxy".into(),
-            status: "Ready   /   Drop a UV-mapped OBJ or an .oxy project".into(),
-            flat: false,
+            status: "Ready   /   Drop a UV-mapped OBJ, glTF, GLB or an .oxy project".into(),
+            workspace: Workspace::default(),
             channel: 0,
         }
     }
@@ -109,6 +106,7 @@ impl Studio {
         self.textures = [None, None];
     }
     fn camera(&mut self) {
+        self.projection = None;
         self.hits = project(self.mesh.as_ref(), self.rotation, self.zoom);
         self.textures[0] = None;
     }
@@ -120,8 +118,22 @@ impl Studio {
             .to_lowercase()
             .as_str()
         {
-            "obj" => {
-                self.mesh = Some(Mesh::obj(&read_limited(path)?)?);
+            format @ ("obj" | "glb" | "gltf") => {
+                let bytes = read_limited(path)?;
+                let dir = path
+                    .parent()
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                self.mesh = Some(if format == "obj" {
+                    Mesh::obj(&bytes)?
+                } else {
+                    Mesh::gltf(&bytes, Some(dir))?
+                });
+                self.workspace.model = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 self.rotation = Quat::IDENTITY;
                 self.zoom = 1.;
                 self.camera()
@@ -132,38 +144,52 @@ impl Studio {
                 self.changed();
                 self.path = path.display().to_string();
             }
-            _ => return Err("Choose .obj for geometry or .oxy for materials".into()),
+            _ => {
+                return Err("Choose .obj, .gltf or .glb for geometry or .oxy for materials".into());
+            }
         }
         Ok(())
     }
     fn draw_canvas(&mut self, ui: &mut Ui, flat: bool, size: f32) {
         let tex = self.textures[flat as usize].get_or_insert_with(|| {
-            let rgb: Vec<_> = self
-                .pixels
-                .iter()
-                .enumerate()
-                .flat_map(|(i, p)| {
-                    if flat {
-                        match self.channel {
-                            0 => [p[0], p[1], p[2]],
-                            1 => [p[3]; 3],
-                            _ => [p[4]; 3],
-                        }
+            let channel = if !flat && self.workspace.view == View::Split {
+                0
+            } else {
+                self.channel
+            };
+            let mask = (channel == 4)
+                .then(|| {
+                    self.editor.project().layers[self.editor.active()].mask(self.stroke.as_ref())
+                })
+                .flatten();
+            let pixels = (0..N * N)
+                .map(|i| {
+                    let texel = if flat {
+                        i
                     } else if let Some(hit) = self.hits[i] {
-                        shade(hit, &self.pixels)
+                        if channel == 0 {
+                            let [r, g, b] = shade(hit, &self.pixels);
+                            return Color32::from_rgb(r, g, b);
+                        }
+                        index(hit.uv)
                     } else {
-                        let v = if (i % N).is_multiple_of(32) || (i / N).is_multiple_of(32) {
-                            28
-                        } else {
-                            21
-                        };
-                        [v, v + 4, v + 10]
+                        return Color32::TRANSPARENT;
+                    };
+                    let [r, g, b, rough, metal] = self.pixels[texel];
+                    match channel {
+                        2 => Color32::from_gray(rough),
+                        3 => Color32::from_gray(metal),
+                        4 => Color32::from_gray(mask.as_ref().map_or(255, |m| m[texel])),
+                        _ => Color32::from_rgb(r, g, b),
                     }
                 })
                 .collect();
             ui.ctx().load_texture(
                 if flat { "uv" } else { "model" },
-                egui::ColorImage::from_rgb([N, N], &rgb),
+                egui::ColorImage {
+                    size: [N, N],
+                    pixels,
+                },
                 egui::TextureOptions::LINEAR,
             )
         });
@@ -178,7 +204,9 @@ impl Studio {
                 0.
             };
             let delta = response.drag_delta();
-            if response.dragged_by(egui::PointerButton::Secondary) || scroll != 0. {
+            if self.gesture.is_none()
+                && (response.dragged_by(egui::PointerButton::Secondary) || scroll != 0.)
+            {
                 self.rotation = (Quat::from_rotation_y(delta.x * 0.01)
                     * Quat::from_rotation_x(delta.y * 0.01)
                     * self.rotation)
@@ -192,69 +220,65 @@ impl Studio {
         if let Some(pos) = response.hover_pos() {
             let p = (pos - response.rect.min) / size;
             let uv = Vec2::new(p.x, p.y);
-            let coord = if flat {
-                Some(uv)
-            } else {
-                self.hits[index(uv)].map(|h| h.uv)
-            };
-            if let Some(c) = coord {
+            if flat || self.hits[index(uv)].is_some() {
                 ui.painter().circle_stroke(
                     pos,
-                    self.radius * size / N as f32,
+                    self.brush.radius * size / N as f32,
                     (1., Color32::WHITE),
                 );
                 if (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()))
                     || (response.clicked() && self.stroke.is_none())
                 {
-                    self.paint(c);
+                    self.paint(uv, flat);
                     ui.ctx().request_repaint();
                 }
-            } else {
-                self.last = None
+            } else if let Some(gesture) = &mut self.gesture {
+                gesture.interrupt()
             }
         }
+        if response.is_pointer_button_down_on()
+            && !response.hovered()
+            && let Some(g) = &mut self.gesture
+        {
+            g.interrupt()
+        }
     }
-    fn paint(&mut self, c: Vec2) {
-        let active = self.editor.active();
-        if self.editor.project().layers[active].hidden {
+    fn paint(&mut self, c: Vec2, flat: bool) {
+        if self.editor.project().layers[self.editor.active()].hidden {
             self.status = "Show the selected layer to paint".into();
             return;
         }
-        let stroke = self.stroke.get_or_insert_with(|| Stroke {
-            ink: self.ink,
-            radius: self.radius,
-            erase: self.erase,
-            points: vec![],
-        });
-        let incremental = !stroke.erase && active + 1 == self.editor.project().layers.len();
-        let prev = self.last.replace(c).unwrap_or(c);
-        if prev == c && stroke.points.last() == Some(&c.to_array()) {
+        if !self.brush.mode.is_mask() && self.brush.locked.iter().all(|v| *v) {
+            self.status = "Unlock a material channel to paint or erase".into();
             return;
         }
-        let dist = prev.distance(c) * N as f32;
-        let steps = if dist > 64. {
-            1
+        let map = if flat {
+            None
         } else {
-            (dist / (self.radius * 0.45)).ceil().max(1.) as usize
+            Some(&*self.projection.get_or_insert_with(|| {
+                Projection::new(self.mesh.as_ref(), self.rotation, self.zoom, &self.hits)
+            }))
         };
-        for j in 1..=steps {
-            let point = prev.lerp(c, j as f32 / steps as f32).to_array();
-            stroke.points.push(point);
-            if incremental {
-                stroke.dab(point, &mut self.pixels, &self.base)
-            }
-        }
-        if !incremental {
+        let gesture = self.gesture.get_or_insert_with(|| Gesture::new(self.brush));
+        if gesture.extend(c, map) {
+            self.stroke = Some(gesture.stroke());
             self.refresh()
-        } else {
-            self.textures = [None, None]
         }
     }
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("OxyPaint").strong().size(21.).color(MINT));
+            logo(ui);
+            ui.label(
+                RichText::new("OxyPaint")
+                    .color(Color32::WHITE)
+                    .strong()
+                    .size(18.),
+            );
             ui.separator();
-            ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(215.));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.path)
+                    .desired_width((ui.available_width() - 525.).clamp(205., 390.)),
+            );
             let path = self.path.clone();
             let file = Path::new(&path);
             if ui.button("Open").clicked() {
@@ -290,6 +314,15 @@ impl Studio {
             if self.dirty() {
                 ui.colored_label(Color32::from_rgb(255, 178, 97), "Unsaved");
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let model = if self.workspace.model.is_empty() {
+                    "Preview sphere"
+                } else {
+                    &self.workspace.model
+                };
+                ui.add(egui::Label::new(model).truncate())
+                    .on_hover_text(model);
+            });
         });
     }
 }
@@ -298,58 +331,56 @@ fn surface(ui: &mut Ui, s: &mut Surface, title: &str) {
         let mut rgb = [s[0], s[1], s[2]];
         ui.color_edit_button_srgb(&mut rgb);
         s[..3].copy_from_slice(&rgb);
-        ui.strong(title);
+        ui.label(title);
     });
     ui.add(egui::Slider::new(&mut s[3], 0..=255).text("Rough"));
     ui.add(egui::Slider::new(&mut s[4], 0..=255).text("Metal"));
 }
 fn label(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).strong().color(MINT).size(13.));
+    ui.label(RichText::new(s).strong().color(ACCENT).size(13.));
 }
 fn graph(ui: &mut Ui, g: &mut Graph) {
     use Kind::*;
-    label(ui, "MATERIAL GRAPH");
+
     for (i, n) in g.nodes.iter_mut().enumerate() {
-        egui::Frame::group(ui.style())
-            .fill(Color32::from_rgb(35, 41, 50))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{:02}", i + 1));
-                    egui::ComboBox::from_id_salt(i)
-                        .selected_text(format!("{:?}", n.kind))
-                        .width(138.)
-                        .show_ui(ui, |ui| {
-                            for &kind in &[Noise, Tiles, Waves, Multiply, Mix, Invert]
-                                [..if i == 0 { 3 } else { 6 }]
-                            {
-                                ui.selectable_value(&mut n.kind, kind, format!("{kind:?}"));
-                            }
-                        });
-                });
-                match n.kind {
-                    Noise | Tiles | Waves => {
-                        ui.add(egui::Slider::new(&mut n.scale, 1..=64).text("Scale"));
-                    }
-                    _ => {
-                        ui.horizontal(|ui| {
-                            for (name, input) in [("A", &mut n.a), ("B", &mut n.b)] {
-                                if name == "B" && n.kind == Invert {
-                                    break;
-                                }
-                                ui.label(name);
-                                egui::ComboBox::from_id_salt((i, name))
-                                    .width(44.)
-                                    .selected_text(format!("{:02}", *input + 1))
-                                    .show_ui(ui, |ui| {
-                                        for j in 0..i {
-                                            ui.selectable_value(input, j, format!("{:02}", j + 1));
-                                        }
-                                    });
-                            }
-                        });
-                    }
-                }
+        egui::Frame::group(ui.style()).fill(PANEL).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(format!("{:02}", i + 1));
+                egui::ComboBox::from_id_salt(i)
+                    .selected_text(format!("{:?}", n.kind))
+                    .width(138.)
+                    .show_ui(ui, |ui| {
+                        for &kind in &[Noise, Tiles, Waves, Multiply, Mix, Invert]
+                            [..if i == 0 { 3 } else { 6 }]
+                        {
+                            ui.selectable_value(&mut n.kind, kind, format!("{kind:?}"));
+                        }
+                    });
             });
+            match n.kind {
+                Noise | Tiles | Waves => {
+                    ui.add(egui::Slider::new(&mut n.scale, 1..=64).text("Scale"));
+                }
+                _ => {
+                    ui.horizontal(|ui| {
+                        for (name, input) in [("A", &mut n.a), ("B", &mut n.b)] {
+                            if name == "B" && n.kind == Invert {
+                                break;
+                            }
+                            ui.label(name);
+                            egui::ComboBox::from_id_salt((i, name))
+                                .width(44.)
+                                .selected_text(format!("{:02}", *input + 1))
+                                .show_ui(ui, |ui| {
+                                    for j in 0..i {
+                                        ui.selectable_value(input, j, format!("{:02}", j + 1));
+                                    }
+                                });
+                        }
+                    });
+                }
+            }
+        });
     }
     ui.horizontal(|ui| {
         if ui
@@ -378,67 +409,7 @@ fn graph(ui: &mut Ui, g: &mut Graph) {
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.handle_requests(ctx);
-        egui::TopBottomPanel::top("bar").show(ctx, |ui| self.toolbar(ui));
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            if let Some(msg) = &self.warning {
-                ui.colored_label(Color32::LIGHT_RED, msg);
-            }
-            ui.label(&self.status);
-        });
-        egui::SidePanel::left("graph")
-            .exact_width(244.)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let before = self.graph.clone();
-                    graph(ui, &mut self.graph);
-                    if before != self.graph {
-                        self.base = self.graph.render();
-                        self.refresh()
-                    }
-                });
-            });
-        egui::SidePanel::right("paint")
-            .exact_width(246.)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    label(ui, "BRUSH");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.erase, false, "Paint");
-                        ui.selectable_value(&mut self.erase, true, "Erase");
-                    });
-                    ui.add(egui::Slider::new(&mut self.radius, 1.0..=64.).text("Radius"));
-                    surface(ui, &mut self.ink, "Material");
-                    ui.separator();
-                    label(ui, if self.flat { "MODEL" } else { "UV PREVIEW" });
-                    self.draw_canvas(ui, !self.flat, ui.available_width().min(222.));
-                    ui.separator();
-                    self.layer_controls(ui);
-                    ui.label("Material graph");
-                });
-            });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.flat, false, "3D");
-                ui.selectable_value(&mut self.flat, true, "UV");
-                ui.separator();
-                for (i, name) in ["Color", "Rough", "Metal"].iter().enumerate() {
-                    if ui.selectable_value(&mut self.channel, i, *name).changed() {
-                        self.textures[1] = None;
-                    }
-                }
-                if ui.button("Reset view").clicked() {
-                    self.rotation = Quat::IDENTITY;
-                    self.zoom = 1.;
-                    self.camera()
-                }
-            });
-            ui.vertical_centered(|ui| {
-                let size = ui.available_width().min(ui.available_height() - 42.);
-                ui.add_space(((ui.available_height() - size - 38.) / 2.).max(0.));
-                self.draw_canvas(ui, self.flat, size);
-                ui.weak("Drag to paint    /    Right drag to orbit    /    Scroll to zoom");
-            });
-        });
+        self.workspace_ui(ctx);
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.finish_gesture();
         }

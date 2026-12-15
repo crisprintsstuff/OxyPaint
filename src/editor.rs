@@ -134,7 +134,10 @@ impl Editor {
         }
     }
     pub fn paint(&mut self, stroke: Stroke) {
-        if !stroke.points.is_empty() && !self.project.layers[self.active].hidden {
+        if (!stroke.points.is_empty() || !stroke.spans.is_empty())
+            && (stroke.mask || !stroke.locked.iter().all(|v| *v))
+            && !self.project.layers[self.active].hidden
+        {
             self.push(Change::Stroke(self.active, Some(stroke)))
         }
     }

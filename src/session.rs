@@ -34,7 +34,7 @@ impl Studio {
         self.checkpoint();
     }
     pub(super) fn finish_gesture(&mut self) {
-        self.last = None;
+        self.gesture = None;
         let mut edited = false;
         if let Some(stroke) = self.stroke.take() {
             self.editor.paint(stroke);
@@ -57,53 +57,6 @@ impl Studio {
         };
         if changed {
             self.changed()
-        }
-    }
-    pub(super) fn layer_controls(&mut self, ui: &mut Ui) {
-        let count = self.editor.project().layers.len();
-        let active = self.editor.active();
-        ui.horizontal(|ui| {
-            label(ui, "LAYERS");
-            if ui
-                .add_enabled(count < 16, egui::Button::new("+ Add"))
-                .clicked()
-            {
-                self.editor.add_layer();
-                self.changed();
-            }
-            for (name, delta, enabled) in [("Up", 1, active + 1 < count), ("Down", -1, active > 0)]
-            {
-                if ui.add_enabled(enabled, egui::Button::new(name)).clicked() {
-                    self.editor.move_layer(delta);
-                    self.changed();
-                }
-            }
-        });
-        for i in (0..self.editor.project().layers.len()).rev() {
-            ui.horizontal(|ui| {
-                let layer = &self.editor.project().layers[i];
-                let n = layer.strokes.len();
-                let mut visible = !layer.hidden;
-                if ui
-                    .checkbox(&mut visible, "")
-                    .on_hover_text("Show layer")
-                    .changed()
-                {
-                    self.editor.toggle(i);
-                    self.changed();
-                }
-                let title = format!(
-                    "Paint {}   ·   {n} stroke{}",
-                    self.editor.label(i),
-                    if n == 1 { "" } else { "s" }
-                );
-                if ui
-                    .selectable_label(i == self.editor.active(), title)
-                    .clicked()
-                {
-                    self.editor.select(i)
-                }
-            });
         }
     }
     pub(super) fn save_project(&mut self) -> bool {
@@ -158,6 +111,7 @@ impl Studio {
             return;
         }
         if !ctx.wants_keyboard_input() && !ctx.input(|i| i.pointer.primary_down()) {
+            self.shortcuts(ctx);
             if ctx.input_mut(|i| {
                 i.consume_key(
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -268,6 +222,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workspace_controls_leave_history_alone_and_mask_applies_to_preview() {
+        let mut studio = Studio::new();
+        studio.choose_view(View::Split);
+        studio.choose_mode(Mode::Hide);
+        assert_eq!(studio.channel, 4);
+        studio.choose_mode(Mode::Paint);
+        assert_eq!(studio.channel, 0);
+        studio.brush.locked = [true; 3];
+        studio.paint(Vec2::splat(0.5), true);
+        studio.finish_gesture();
+        assert!(!studio.dirty());
+        studio.brush.locked = [false; 3];
+        studio.paint(Vec2::splat(0.5), true);
+        studio.finish_gesture();
+        studio.choose_mode(Mode::Hide);
+        studio.paint(Vec2::splat(0.5), true);
+        let center = index(Vec2::splat(0.5));
+        assert_eq!(studio.pixels[center], studio.base[center]);
+        // The soft edge retains partial paint. Preview must match replay there too.
+        let preview = studio.pixels.clone();
+        studio.finish_gesture();
+        assert!(preview == studio.editor.project().compose(&studio.base));
+        studio.undo(false);
+        assert_eq!(studio.pixels[center], studio.brush.ink);
+        studio.undo(false);
+        assert!(!studio.dirty());
+    }
+    #[test]
     fn failed_open_preserves_history_and_recovery_until_saved() {
         let dir = std::env::temp_dir().join(format!(
             "oxypaint-session-{}-{}",
@@ -280,8 +262,8 @@ mod tests {
         let mut studio = Studio::new();
         studio.recovery = Some(Recovery::start(&dir).unwrap());
         let snapshot = studio.recovery.as_ref().unwrap().path().to_owned();
-        studio.paint(Vec2::splat(0.5));
-        studio.paint(Vec2::splat(0.51));
+        studio.paint(Vec2::splat(0.5), false);
+        studio.paint(Vec2::splat(0.51), false);
         studio.finish_gesture();
         assert!(studio.dirty() && snapshot.is_file());
         let invalid = dir.join("invalid.oxy");

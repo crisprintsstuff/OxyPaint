@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             radius,
             erase: false,
             points,
+            ..Default::default()
         });
     }
     doc.save(Path::new("enamel.oxy"))?;
