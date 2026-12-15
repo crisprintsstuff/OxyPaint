@@ -9,3 +9,7 @@ After a completed edit, store a separate recovery copy locally. Replace that cop
 ## Local storage
 
 Each session uses a private recovery file under `OxyPaint/recovery` inside the platform data directory. On Windows this is Local AppData, on macOS it is ~/Library/Application Support, and on Linux it is XDG_STATE_HOME, XDG_DATA_HOME or ~/.local/state in that order. Flatpak uses its sandbox paths. Each recovery snapshot is a regular v1 project subject to the 16 MiB project limit. OS locks prevent another running editor from claiming an active snapshot. Later leaves the copy for a future launch. Failed writes leave the previous completed snapshot available.
+
+## Editing checks
+
+Paint on a lower layer, move it up, select the other layer and undo. Confirm the order changes back and redo restores it. Change the graph, close the window and cancel. In a disposable project, interrupt the editor after a completed stroke and relaunch. Recover the copy and save it under a new name. Check that the next launch is clean.
