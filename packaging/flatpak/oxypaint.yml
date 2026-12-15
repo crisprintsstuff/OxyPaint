@@ -1,0 +1,29 @@
+app-id: io.github.crisprintsstuff.OxyPaint
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: oxypaint
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=xdg-documents
+  - --filesystem=xdg-download:ro
+modules:
+  - name: oxypaint
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 oxypaint /app/bin/oxypaint
+      - install -Dm644 oxypaint.desktop /app/share/applications/io.github.crisprintsstuff.OxyPaint.desktop
+      - install -Dm644 oxypaint.svg /app/share/icons/hicolor/scalable/apps/io.github.crisprintsstuff.OxyPaint.svg
+      - install -Dm644 oxypaint.metainfo.xml /app/share/metainfo/io.github.crisprintsstuff.OxyPaint.metainfo.xml
+    sources:
+      - type: file
+        path: oxypaint
+      - type: file
+        path: oxypaint.desktop
+      - type: file
+        path: oxypaint.svg
+      - type: file
+        path: oxypaint.metainfo.xml

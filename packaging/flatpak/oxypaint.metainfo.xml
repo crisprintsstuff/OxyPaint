@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.crisprintsstuff.OxyPaint</id>
+  <name>OxyPaint</name>
+  <summary>Design procedural materials and paint 3D models</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <description>
+    <p>Build a material from noise, tiles and waves. Paint directly on a model or its flat texture, then export base color, roughness and metallic maps.</p>
+  </description>
+  <launchable type="desktop-id">io.github.crisprintsstuff.OxyPaint.desktop</launchable>
+  <url type="homepage">https://github.com/crisprintsstuff/OxyPaint</url>
+</component>

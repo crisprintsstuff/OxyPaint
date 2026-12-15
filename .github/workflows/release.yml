@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             platform: linux-x86_64
           - os: windows-latest
             platform: windows-x86_64
@@ -52,6 +52,7 @@ jobs:
             platform: macos-arm64
     runs-on: ${{ matrix.os }}
     env:
+      VERSION: ${{ needs.version.outputs.version }}
       ARCHIVE: OxyPaint-${{ needs.version.outputs.version }}-${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v6
@@ -63,14 +64,21 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 10
         shell: pwsh
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
         run: ./packaging/windows/rehearse.ps1 -Version $env:VERSION
       - if: runner.os != 'Windows'
         run: |
           mkdir dist
           cp target/release/oxypaint .
           tar czf "dist/$ARCHIVE.tar.gz" oxypaint README.md
+      - name: Build, install and check Flatpak
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils appstream
+          bash packaging/flatpak/rehearse.sh
+      - name: Build and verify universal macOS disk image
+        if: runner.os == 'macOS'
+        run: bash packaging/macos/rehearse.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
@@ -78,14 +86,20 @@ jobs:
           if-no-files-found: error
 
   checksums:
-    needs: package
+    needs: [version, package]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: |
-          sha256sum OxyPaint-* > SHA256SUMS.txt
+      - name: Check all six packages
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          prefix="OxyPaint-$VERSION"
+          sha256sum "$prefix"-linux-x86_64.{flatpak,tar.gz} \
+            "$prefix"-windows-x86_64-{setup.exe,portable.zip} \
+            "$prefix"-macos-{arm64.tar.gz,universal.dmg} > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:

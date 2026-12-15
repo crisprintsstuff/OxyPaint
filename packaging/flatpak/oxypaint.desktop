@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OxyPaint
+Comment=Create procedural materials and paint 3D models
+Exec=oxypaint
+Icon=io.github.crisprintsstuff.OxyPaint
+Categories=Graphics;3DGraphics;
+Terminal=false
