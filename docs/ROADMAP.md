@@ -6,4 +6,4 @@ The alpha combines graph evaluation, material strokes, OBJ picking, project pers
 2. **Model painting** — add glTF, seam-aware projection, brush falloff, masks and channel locks. Test a stroke across two disjoint UV islands.
 3. **Material design** — add a connected node canvas, subgraphs, independent outputs, normal and height maps, and reusable graphs as masked fill layers. A shared graph edit should update every instance.
 4. **Rendering and baking** — move expensive work off the UI thread, introduce tiled high-resolution evaluation and physically based lighting, then bake normals, curvature and ambient occlusion. Compare previews against headless reference textures.
-5. **Delivery** — add export packing presets, installers, Flatpak and a universal Mac bundle. Smoke-test installed builds and project compatibility before release.
+5. **Delivery** — add export packing presets, Windows signing, Flatpak and a universal Mac bundle. Smoke-test installed builds and project compatibility before release.

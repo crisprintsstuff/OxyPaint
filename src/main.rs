@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use eframe::egui::{self, Color32, RichText, Ui};
 use glam::{Quat, Vec2};
 use oxypaint::{view::*, *};
@@ -6,6 +7,13 @@ use std::path::Path;
 
 const MINT: Color32 = Color32::from_rgb(100, 228, 193);
 fn main() -> eframe::Result {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("OxyPaint {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     eframe::run_native(
         "OxyPaint",
         eframe::NativeOptions {

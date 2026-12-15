@@ -22,6 +22,6 @@ CI runs on PRs targeting main, pushes to main and manual dispatch. Require **fmt
 ## Releases
 
 1. Prepare a release PR with the semantic version in Cargo.toml and Cargo.lock, dated changelog, README, and docs/releases/v<version>.md listing files and test instructions.
-2. Rehearse **Release packages** manually on the branch or use the PR run triggered by changes to the release workflow, Cargo.toml, rust-toolchain.toml, docs/releases/ or packaging/. Verify SHA256SUMS.txt and launch each portable build. Give the maintainer the PR, run URL and intended tag.
+2. Rehearse **Release packages** manually on the branch or use the PR run triggered by changes to the release workflow, Cargo.toml, rust-toolchain.toml, docs/releases/ or packaging/. Verify SHA256SUMS.txt and launch each portable build and verify Windows installation and removal. Give the maintainer the PR, run URL and intended tag.
 3. The maintainer merges and publishes a GitHub Release using the matching v<version> tag at the merged commit on main. Use the tagged notes for the description and mark suffix versions as prereleases.
 4. Publication triggers version, ancestry and prerelease checks, fresh packages and checksum upload. Branch and tag pushes alone cannot attach packages. PR and manual runs only store workflow artifacts. Verify public downloads after publication. Escalate missing or conflicting assets to the maintainer.

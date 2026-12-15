@@ -2,6 +2,8 @@
 
 A local Rust desktop editor for designing a material and painting over it on a 3D model. This is an early working prototype. Change the procedural pattern after painting and the brush marks stay in place.
 
+Windows packages come in two forms. Choose the Setup executable for a per-user installation with a Start menu shortcut and uninstall support, or extract the portable ZIP to a writable directory. Use `oxypaint --version` to check the build.
+
 ## Try it
 
 Install [rustup](https://rustup.rs/) and run from the checkout with a graphical desktop and OpenGL driver.

@@ -56,10 +56,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: cargo build --release --locked
-      - if: runner.os == 'Windows'
-        run: |
-          mkdir dist
-          Compress-Archive -Path target/release/oxypaint.exe,README.md -DestinationPath "dist/$env:ARCHIVE.zip"
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        run: choco install innosetup --no-progress -y
+      - name: Build and smoke-test portable ZIP and Windows Setup
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: ./packaging/windows/rehearse.ps1 -Version $env:VERSION
       - if: runner.os != 'Windows'
         run: |
           mkdir dist
