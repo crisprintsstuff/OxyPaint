@@ -2,8 +2,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use eframe::egui::{self, Color32, RichText, Ui};
 use glam::{Quat, Vec2};
+use oxypaint::{editor::Editor, recovery::Recovery};
 use oxypaint::{view::*, *};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+mod session;
+enum Pending {
+    Open(PathBuf),
+    Close,
+}
 
 const MINT: Color32 = Color32::from_rgb(100, 228, 193);
 fn main() -> eframe::Result {
@@ -30,12 +36,21 @@ fn main() -> eframe::Result {
             style.visuals.selection.bg_fill = Color32::from_rgb(23, 98, 93);
             style.visuals.override_text_color = Some(Color32::from_rgb(220, 226, 232));
             cc.egui_ctx.set_style(style);
-            Ok(Box::new(Studio::new()))
+            let mut studio = Studio::new();
+            studio.start_recovery();
+            Ok(Box::new(studio))
         }),
     )
 }
 struct Studio {
-    doc: Project,
+    editor: Editor,
+    graph: Graph,
+    recovery: Option<Recovery>,
+    interrupted: Vec<Recovery>,
+    warning: Option<String>,
+    pending: Option<Pending>,
+    save_error: Option<String>,
+    closing: bool,
     mesh: Option<Mesh>,
     hits: Vec<Option<Hit>>,
     rotation: Quat,
@@ -46,9 +61,9 @@ struct Studio {
     ink: Surface,
     radius: f32,
     erase: bool,
-    painting: bool,
+    stroke: Option<Stroke>,
     last: Option<Vec2>,
-    redo: Vec<Stroke>,
+
     path: String,
     status: String,
     flat: bool,
@@ -59,7 +74,14 @@ impl Studio {
         let doc = Project::default();
         let base = doc.graph.render();
         Self {
-            doc,
+            graph: doc.graph.clone(),
+            editor: Editor::new(doc, false),
+            recovery: None,
+            interrupted: vec![],
+            warning: None,
+            pending: None,
+            save_error: None,
+            closing: false,
             mesh: None,
             hits: project(None, Quat::IDENTITY, 1.),
             rotation: Quat::IDENTITY,
@@ -70,9 +92,9 @@ impl Studio {
             ink: [255, 139, 65, 97, 64],
             radius: 12.,
             erase: false,
-            painting: false,
+            stroke: None,
             last: None,
-            redo: vec![],
+
             path: "sample.oxy".into(),
             status: "Ready   /   Drop a UV-mapped OBJ or an .oxy project".into(),
             flat: false,
@@ -80,7 +102,10 @@ impl Studio {
         }
     }
     fn refresh(&mut self) {
-        self.pixels = self.doc.compose(&self.base);
+        self.pixels = self.editor.project().preview(
+            &self.base,
+            self.stroke.as_ref().map(|s| (self.editor.active(), s)),
+        );
         self.textures = [None, None];
     }
     fn camera(&mut self) {
@@ -102,11 +127,10 @@ impl Studio {
                 self.camera()
             }
             "oxy" => {
-                self.doc = Project::open(path)?;
-                self.base = self.doc.graph.render();
-                self.redo.clear();
-                self.refresh();
-                self.path = path.display().to_string()
+                let doc = Project::open(path)?;
+                self.editor = Editor::new(doc, false);
+                self.changed();
+                self.path = path.display().to_string();
             }
             _ => return Err("Choose .obj for geometry or .oxy for materials".into()),
         }
@@ -180,7 +204,7 @@ impl Studio {
                     (1., Color32::WHITE),
                 );
                 if (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()))
-                    || (response.clicked() && !self.painting)
+                    || (response.clicked() && self.stroke.is_none())
                 {
                     self.paint(c);
                     ui.ctx().request_repaint();
@@ -191,22 +215,18 @@ impl Studio {
         }
     }
     fn paint(&mut self, c: Vec2) {
-        let top = self.doc.layers.last_mut().expect("one paint layer");
-        if top.hidden {
-            self.status = "Show the top layer to paint".into();
+        let active = self.editor.active();
+        if self.editor.project().layers[active].hidden {
+            self.status = "Show the selected layer to paint".into();
             return;
         }
-        if !self.painting {
-            self.redo.clear();
-            self.painting = true;
-            top.strokes.push(Stroke {
-                ink: self.ink,
-                radius: self.radius,
-                erase: self.erase,
-                points: vec![],
-            });
-        }
-        let stroke = top.strokes.last_mut().expect("active stroke");
+        let stroke = self.stroke.get_or_insert_with(|| Stroke {
+            ink: self.ink,
+            radius: self.radius,
+            erase: self.erase,
+            points: vec![],
+        });
+        let incremental = !stroke.erase && active + 1 == self.editor.project().layers.len();
         let prev = self.last.replace(c).unwrap_or(c);
         if prev == c && stroke.points.last() == Some(&c.to_array()) {
             return;
@@ -220,11 +240,11 @@ impl Studio {
         for j in 1..=steps {
             let point = prev.lerp(c, j as f32 / steps as f32).to_array();
             stroke.points.push(point);
-            if !stroke.erase {
+            if incremental {
                 stroke.dab(point, &mut self.pixels, &self.base)
             }
         }
-        if stroke.erase {
+        if !incremental {
             self.refresh()
         } else {
             self.textures = [None, None]
@@ -238,19 +258,14 @@ impl Studio {
             let path = self.path.clone();
             let file = Path::new(&path);
             if ui.button("Open").clicked() {
-                self.status = self.open(file).err().unwrap_or(format!("Opened {path}"))
+                self.request_open(file);
             }
             if ui
                 .button("Save as")
                 .on_hover_text("Write a new .oxy project")
                 .clicked()
             {
-                let dest = file.with_extension("oxy");
-                self.status = self
-                    .doc
-                    .save(&dest)
-                    .err()
-                    .unwrap_or(format!("Saved {}", dest.display()))
+                self.save_project();
             }
             if ui.button("Export PNGs").clicked() {
                 let dest = file.with_extension("maps");
@@ -260,26 +275,20 @@ impl Studio {
                 };
             }
             ui.separator();
-            let top = self.doc.layers.last_mut().expect("one layer");
-            let mut change = false;
             if ui
-                .add_enabled(!top.strokes.is_empty(), egui::Button::new("Undo"))
+                .add_enabled(self.editor.can_undo(), egui::Button::new("Undo"))
                 .clicked()
-                && let Some(s) = top.strokes.pop()
             {
-                self.redo.push(s);
-                change = true
+                self.undo(false)
             }
             if ui
-                .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
+                .add_enabled(self.editor.can_redo(), egui::Button::new("Redo"))
                 .clicked()
-                && let Some(s) = self.redo.pop()
             {
-                top.strokes.push(s);
-                change = true
+                self.undo(true)
             }
-            if change {
-                self.refresh()
+            if self.dirty() {
+                ui.colored_label(Color32::from_rgb(255, 178, 97), "Unsaved");
             }
         });
     }
@@ -368,25 +377,22 @@ fn graph(ui: &mut Ui, g: &mut Graph) {
 }
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
-        {
-            self.status = self
-                .open(&path)
-                .err()
-                .unwrap_or(format!("Opened {}", path.display()))
-        }
+        self.handle_requests(ctx);
         egui::TopBottomPanel::top("bar").show(ctx, |ui| self.toolbar(ui));
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            if let Some(msg) = &self.warning {
+                ui.colored_label(Color32::LIGHT_RED, msg);
+            }
             ui.label(&self.status);
         });
         egui::SidePanel::left("graph")
             .exact_width(244.)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    let before = self.doc.graph.clone();
-                    graph(ui, &mut self.doc.graph);
-                    if before != self.doc.graph {
-                        self.base = self.doc.graph.render();
+                    let before = self.graph.clone();
+                    graph(ui, &mut self.graph);
+                    if before != self.graph {
+                        self.base = self.graph.render();
                         self.refresh()
                     }
                 });
@@ -406,39 +412,7 @@ impl eframe::App for Studio {
                     label(ui, if self.flat { "MODEL" } else { "UV PREVIEW" });
                     self.draw_canvas(ui, !self.flat, ui.available_width().min(222.));
                     ui.separator();
-                    ui.horizontal(|ui| {
-                        label(ui, "LAYERS");
-                        if ui
-                            .add_enabled(
-                                self.doc.layers.len() < 16,
-                                egui::Button::new("+ Paint layer"),
-                            )
-                            .clicked()
-                        {
-                            self.doc.layers.push(Layer::default());
-                            self.redo.clear()
-                        }
-                    });
-                    let mut changed = false;
-                    let len = self.doc.layers.len();
-                    for (i, l) in self.doc.layers.iter_mut().enumerate().rev() {
-                        let mut visible = !l.hidden;
-                        changed |= ui
-                            .checkbox(
-                                &mut visible,
-                                format!(
-                                    "Paint {}   ·   {} strokes  {}",
-                                    i + 1,
-                                    l.strokes.len(),
-                                    if i + 1 == len { "  Active" } else { "" }
-                                ),
-                            )
-                            .changed();
-                        l.hidden = !visible;
-                    }
-                    if changed {
-                        self.refresh()
-                    }
+                    self.layer_controls(ui);
                     ui.label("Material graph");
                 });
             });
@@ -466,8 +440,8 @@ impl eframe::App for Studio {
             });
         });
         if !ctx.input(|i| i.pointer.primary_down()) {
-            self.painting = false;
-            self.last = None;
+            self.finish_gesture();
         }
+        self.dialogs(ctx);
     }
 }

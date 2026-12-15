@@ -1,13 +1,5 @@
 name: Release packages
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/release.yml'
-      - 'Cargo.toml'
-      - 'docs/releases/**'
-      - 'packaging/**'
-      - 'rust-toolchain.toml'
   workflow_dispatch:
   release:
     types: [published]

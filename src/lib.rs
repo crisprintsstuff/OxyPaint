@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 //! OxyPaint's headless material and paint engine.
+pub mod editor;
+pub mod recovery;
 pub mod view;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
@@ -154,20 +156,35 @@ impl Project {
         }
         Ok(doc)
     }
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    fn encode(&self) -> Result<Vec<u8>, String> {
         let data = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         if data.len() > LIMIT {
             return Err("Project exceeds 16 MiB".into());
         }
+        Ok(data)
+    }
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let data = self.encode()?;
         fs::File::create_new(path)
-            .and_then(|mut f| f.write_all(&data))
+            .and_then(|mut f| {
+                f.write_all(&data)?;
+                f.sync_all()
+            })
             .map_err(|e| e.to_string())
     }
     pub fn compose(&self, base: &[Surface]) -> Vec<Surface> {
+        self.preview(base, None)
+    }
+    /// Composite a pending gesture at its actual position in the stack.
+    pub fn preview(&self, base: &[Surface], pending: Option<(usize, &Stroke)>) -> Vec<Surface> {
         let mut pixels = base.to_vec();
-        for l in self.layers.iter().filter(|l| !l.hidden) {
+        for (i, l) in self.layers.iter().enumerate().filter(|(_, l)| !l.hidden) {
             let below = pixels.clone();
-            for s in &l.strokes {
+            for s in l
+                .strokes
+                .iter()
+                .chain(pending.filter(|(layer, _)| *layer == i).map(|(_, s)| s))
+            {
                 for &point in &s.points {
                     s.dab(point, &mut pixels, &below)
                 }
