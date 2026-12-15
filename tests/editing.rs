@@ -31,6 +31,7 @@ fn dab(value: u8) -> Stroke {
         radius: 5.,
         erase: false,
         points: vec![[0.5, 0.5]],
+        ..Default::default()
     }
 }
 fn fresh() -> Editor {

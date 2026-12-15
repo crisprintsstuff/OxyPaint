@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! OxyPaint's headless material and paint engine.
+pub mod brush;
 pub mod editor;
+mod model;
 pub mod recovery;
 pub mod view;
 use glam::Vec2;
@@ -31,8 +33,14 @@ pub struct Graph {
     pub low: Surface,
     pub high: Surface,
 }
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stroke {
+    #[serde(default, skip_serializing_if = "unlocked")]
+    pub locked: [bool; 3],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mask: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<brush::Span>,
     pub ink: Surface,
     pub radius: f32,
     pub erase: bool,
@@ -53,7 +61,7 @@ impl Default for Project {
     fn default() -> Self {
         use Kind::*;
         Self {
-            version: 1,
+            version: 2,
             layers: vec![Layer::default()],
             graph: Graph {
                 low: [15, 42, 53, 180, 30],
@@ -131,8 +139,8 @@ impl Graph {
 impl Project {
     pub fn open(path: &Path) -> Result<Self, String> {
         let data = read_limited(path)?;
-        let doc: Self = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
-        if doc.version != 1
+        let mut doc: Self = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        if !matches!(doc.version, 1 | 2)
             || !(1..=16).contains(&doc.graph.nodes.len())
             || !(1..=16).contains(&doc.layers.len())
         {
@@ -148,12 +156,32 @@ impl Project {
             }
         }
         for s in doc.layers.iter().flat_map(|l| &l.strokes) {
+            if (doc.version == 1 && (!s.spans.is_empty() || s.mask || s.locked.contains(&true)))
+                || (!s.points.is_empty()
+                    && (!s.spans.is_empty() || s.mask || s.locked.contains(&true)))
+            {
+                return Err("Invalid legacy stroke".into());
+            }
+            let mut end = 0;
+            for span in &s.spans {
+                if span.start < end
+                    || span.alpha.is_empty()
+                    || span
+                        .start
+                        .checked_add(span.alpha.len())
+                        .is_none_or(|n| n > N * N)
+                {
+                    return Err("Invalid stroke coverage".into());
+                }
+                end = span.start + span.alpha.len();
+            }
             if !(1.0..=64.).contains(&s.radius)
                 || s.points.iter().flatten().any(|x| !(0.0..=1.).contains(x))
             {
                 return Err("Invalid brush coordinates or size".into());
             }
         }
+        doc.version = 2;
         Ok(doc)
     }
     fn encode(&self) -> Result<Vec<u8>, String> {
@@ -180,13 +208,25 @@ impl Project {
         let mut pixels = base.to_vec();
         for (i, l) in self.layers.iter().enumerate().filter(|(_, l)| !l.hidden) {
             let below = pixels.clone();
-            for s in l
-                .strokes
-                .iter()
-                .chain(pending.filter(|(layer, _)| *layer == i).map(|(_, s)| s))
-            {
+            let extra = pending.filter(|(layer, _)| *layer == i).map(|(_, s)| s);
+            for s in l.strokes.iter().chain(extra).filter(|s| !s.mask) {
                 for &point in &s.points {
                     s.dab(point, &mut pixels, &below)
+                }
+                s.visit(|i, t| {
+                    let next = blend(pixels[i], if s.erase { below[i] } else { s.ink }, t);
+                    for (channel, lock) in [0, 0, 0, 1, 2].into_iter().enumerate() {
+                        if !s.locked[lock] {
+                            pixels[i][channel] = next[channel]
+                        }
+                    }
+                });
+            }
+            if let Some(mask) = l.mask(extra) {
+                for ((pixel, base), alpha) in pixels.iter_mut().zip(below).zip(mask) {
+                    if alpha != 255 {
+                        *pixel = blend(base, *pixel, alpha as f32 / 255.)
+                    }
                 }
             }
         }
@@ -205,7 +245,31 @@ pub fn read_limited(path: &Path) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+impl Layer {
+    /// A white mask is implicit until the first mask stroke.
+    pub fn mask(&self, extra: Option<&Stroke>) -> Option<Vec<u8>> {
+        let mut mask = None;
+        for stroke in self.strokes.iter().chain(extra).filter(|s| s.mask) {
+            let values = mask.get_or_insert_with(|| vec![255u8; N * N]);
+            let target = if stroke.erase { 255. } else { 0. };
+            stroke
+                .visit(|i, t| values[i] = (values[i] as f32 * (1. - t) + target * t).round() as u8);
+        }
+        mask
+    }
+}
+fn unlocked(locks: &[bool; 3]) -> bool {
+    !locks.contains(&true)
+}
 impl Stroke {
+    fn visit(&self, mut f: impl FnMut(usize, f32)) {
+        for span in &self.spans {
+            for (i, a) in span.alpha.iter().enumerate() {
+                f(span.start + i, *a as f32 / 255.)
+            }
+        }
+    }
+
     pub fn dab(&self, point: [f32; 2], pixels: &mut [Surface], below: &[Surface]) {
         let c = Vec2::from(point) * N as f32;
         let r = self.radius;

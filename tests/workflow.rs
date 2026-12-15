@@ -8,6 +8,7 @@ fn dab(ink: Surface, erase: bool) -> Stroke {
         radius: 4.,
         erase,
         points: vec![[0.5, 0.5]],
+        ..Default::default()
     }
 }
 #[test]
