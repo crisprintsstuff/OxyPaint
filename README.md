@@ -4,6 +4,10 @@ A local Rust desktop editor for designing a material and painting over it on a 3
 
 Windows packages come in two forms. Choose the Setup executable for a per-user installation with a Start menu shortcut and uninstall support, or extract the portable ZIP to a writable directory. Use `oxypaint --version` to check the build.
 
+Linux packages include a portable tarball and an x86_64 Flatpak. Install the bundle with `flatpak install --user ./OxyPaint-<version>-linux-x86_64.flatpak` after substituting the version. Run `flatpak run io.github.crisprintsstuff.OxyPaint`. Use absolute paths in Documents for saving and exporting. Downloads is read-only inside the sandbox.
+
+On macOS, open the universal DMG and drag OxyPaint into Applications. It supports Intel and Apple Silicon. The separate tarball is for Apple Silicon. The app is ad-hoc signed and lacks notarization, so Gatekeeper may block launch.
+
 ## Try it
 
 Install [rustup](https://rustup.rs/) and run from the checkout with a graphical desktop and OpenGL driver.
