@@ -1,7 +1,6 @@
 name: CI
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -23,9 +22,30 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          # Keep the existing check name while exercising Intel and cross-building for ARM.
+          - os: macos-latest
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner || matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - run: cargo test --locked --all-features
       - run: cargo test --locked --no-default-features
       - run: cargo build --locked
+      - name: Build Apple Silicon app
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --locked --target aarch64-apple-darwin
+
+  render:
+    name: headless render smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo run --locked --no-default-features --example enamel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: enamel.png
+          if-no-files-found: error

@@ -1,0 +1,27 @@
+name: Windows installer smoke test
+on:
+  pull_request:
+    paths:
+      - 'packaging/windows/**'
+      - '.github/workflows/windows-installer.yml'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo build --locked --release
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Verify portable ZIP, per-user installation and removal
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./packaging/windows/rehearse.ps1 -Version $metadata.packages[0].version
