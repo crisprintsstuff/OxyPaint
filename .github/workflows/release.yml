@@ -1,0 +1,105 @@
+name: Release packages
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'Cargo.toml'
+      - 'docs/releases/**'
+      - 'packaging/**'
+      - 'rust-toolchain.toml'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: verify
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          test -s "docs/releases/v$version.md"
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            test "$TAG" = "v$version"
+            git merge-base --is-ancestor HEAD origin/main
+            if [[ "$version" == *-* ]]; then test "$PRERELEASE" = true; fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+          - os: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      ARCHIVE: OxyPaint-${{ needs.version.outputs.version }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo build --release --locked
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir dist
+          Compress-Archive -Path target/release/oxypaint.exe,README.md -DestinationPath "dist/$env:ARCHIVE.zip"
+      - if: runner.os != 'Windows'
+        run: |
+          mkdir dist
+          cp target/release/oxypaint .
+          tar czf "dist/$ARCHIVE.tar.gz" oxypaint README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  checksums:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: |
+          sha256sum OxyPaint-* > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: SHA256SUMS.txt
+
+  attach:
+    if: github.event_name == 'release'
+    needs: checksums
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release upload "$TAG" OxyPaint-* SHA256SUMS.txt
